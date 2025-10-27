@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Saltos — Juego de plataformas (Original)</title>
+  <style>
+    html,body{height:100%;margin:0;background:linear-gradient(#87ceeb,#b7e0ff);font-family:Inter, system-ui, sans-serif}
+    .wrap{display:flex;align-items:center;justify-content:center;height:100%}
+    canvas{background:linear-gradient(#7bd, #dff);box-shadow:0 8px 30px rgba(2,20,40,0.3);border-radius:12px}
+    .info{position:fixed;left:16px;top:16px;background:rgba(255,255,255,0.85);padding:8px 12px;border-radius:8px;backdrop-filter:blur(4px)}
+    small{opacity:0.8}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="game" width="960" height="540"></canvas>
+  </div>
+  <div class="info">
+    <div><strong>Puntuación:</strong> <span id="score">0</span></div>
+    <div><strong>Vidas:</strong> <span id="lives">3</span></div>
+    <div style="margin-top:6px"><small>Controles: ← → para moverte, ↑ o Espacio para saltar, R reinicia</small></div>
+  </div>
+
+  <script>
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  const TILE = 48;
+  const GRAVITY = 1500 ;
+  const MOVE_SPEED = 220;
+  const JUMP_SPEED = 650;
+
+  let keys = {};
+  let score = 0;
+  let lives = 3;
+  const scoreEl = document.getElementById('score');
+  const livesEl = document.getElementById('lives');
+
+  const level1 = [
+    '                                                                                                                                                  ',
+    '                                                                                                                                                  ',
+    '                                                                                                                                                  ',
+    '                                                                                                                               C   F                ',
+    '                                                                                                                  E        #   ########             ',
+    '       C           E   ####          C             C         E                               C           ##############                                          ',
+    '   #######  C     ####        #######        #######       #####                             ##                         ###                           ',
+    '            #                                                                          E                                   #    EC                    ',
+    '                 E              E                                                #########                            EC  #   ######                               ',
+    '               ####          #####        ####                       ########                                         ##                                    ',
+    '                                                                                                            #####   #                                   ',
+    '     C       E       C             E        C       E                 E      C               E         ###                                             ',
+    '############################    ###############################  ###################################                                                '
+  ];
+
+  const LEVEL_WIDTH = level1[0].length * TILE;
+  const LEVEL_HEIGHT = level1.length * TILE;
+
+  const player = {
+    x: 64,
+    y: LEVEL_HEIGHT - TILE*3,
+    w: 36,
+    h: 44,
+    vx: 0,
+    vy: 0,
+    onGround: false,
+    facing: 1,
+  };
+
+  const coins = [];
+  const enemies = [];
+  let goal = null;
+
+  function parseLevel(map){
+    for(let row=0; row<map.length; row++){
+      for(let col=0; col<map[row].length; col++){
+        const ch = map[row][col];
+        const x = col * TILE;
+        const y = row * TILE;
+        if(ch === 'C') coins.push({x:x+TILE/4,y:y+TILE/4,w:TILE/2,h:TILE/2, collected:false});
+        if(ch === 'E') enemies.push({x:x,y:y+TILE/4,w:36,h:40,vx:-60,alive:true});
+        if(ch === 'F') goal = {x:x,y:y,w:TILE,h:TILE};
+      }
+    }
+  }
+  parseLevel(level1);
+
+  function aabb(a,b){
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function tileAt(px,py){
+    const col = Math.floor(px / TILE);
+    const row = Math.floor(py / TILE);
+    if(row < 0 || row >= level1.length || col < 0 || col >= level1[0].length) return ' ';
+    return level1[row][col];
+  }
+
+  function isSolidAt(px,py){
+    const ch = tileAt(px,py);
+    return ch === '#' ;
+  }
+
+  window.addEventListener('keydown', e=>{ keys[e.key] = true; if(e.key === 'r' || e.key === 'R') reset(); });
+  window.addEventListener('keyup', e=>{ keys[e.key] = false; });
+
+  function reset(){
+    player.x = 64; player.y = LEVEL_HEIGHT - TILE*3; player.vx = 0; player.vy = 0; player.onGround = false;
+    score = 0; lives = 3; coins.forEach(c=>c.collected=false); enemies.forEach(e=>e.alive=true);
+    updateHUD();
+  }
+
+  function updateHUD(){ scoreEl.textContent = score; livesEl.textContent = lives; }
+
+  // --- Imagen del jugador: cargar correctamente y manejar error/fallback ---
+  const bearImg = new Image();
+  bearImg.src = '36d4d54d-2fed-47c7-a462-540c4dc89aa3.png'; // asegúrate que esté en la misma carpeta
+
+  // Si la imagen carga: arrancamos el bucle. Si falla, arrancamos igual y usamos un fallback dibujado.
+  let gameStarted = false;
+  function startGameLoop(){
+    if(gameStarted) return;
+    gameStarted = true;
+    last = performance.now();
+    requestAnimationFrame(loop);
+  }
+
+  bearImg.onload = function(){
+    console.log('Sprite cargado. Iniciando juego.');
+    startGameLoop();
+  };
+  bearImg.onerror = function(){
+    console.warn('No se pudo cargar el sprite del jugador. Usando gráfico alternativo dibujado.');
+    startGameLoop();
+  };
+
+  // Si la imagen ni siquiera está disponible por ser ambiente sandboxed, arrancar de todas formas
+  // con un timeout (por si onload/onerror no se disparan) — 1s.
+  setTimeout(()=>{ if(!gameStarted) startGameLoop(); }, 1000);
+
+  let last = performance.now();
+  function loop(now){
+    const dt = Math.min(0.032, (now - last)/1000);
+    last = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  function update(dt){
+    let ax = 0;
+    if(keys['ArrowLeft'] || keys['a']){ ax = -1; player.facing = -1; }
+    if(keys['ArrowRight'] || keys['d']){ ax = 1; player.facing = 1; }
+    player.vx = ax * MOVE_SPEED;
+
+    if((keys['ArrowUp'] || keys[' ']) && player.onGround){
+      player.vy = -JUMP_SPEED; player.onGround = false;
+    }
+
+    player.vy += GRAVITY * dt;
+    player.x += player.vx * dt;
+    resolveTileCollisions(player, 'x');
+    player.y += player.vy * dt;
+    resolveTileCollisions(player, 'y');
+
+    for(const c of coins){
+      if(!c.collected && aabb({x:player.x,y:player.y,w:player.w,h:player.h}, c)){
+        c.collected = true; score += 100; updateHUD();
+      }
+    }
+
+    for(const e of enemies){
+      if(!e.alive) continue;
+      e.x += e.vx * dt;
+      if(isSolidAt(e.x , e.y + e.h + 1) === false){ e.vx *= -1; }
+      if(isSolidAt(e.x, e.y) || isSolidAt(e.x+e.w-1, e.y)) e.vx *= -1;
+      if(aabb(player, e)){
+        if(player.vy > 150){ e.alive = false; score += 250; player.vy = -JUMP_SPEED*0.35; updateHUD(); }
+        else { hitPlayer(); }
+      }
+    }
+
+    if(goal && aabb({x:player.x,y:player.y,w:player.w,h:player.h}, goal)){
+      alert('¡Has alcanzado la meta! Nivel completado.');
+      reset();
+    }
+
+    if(player.y > LEVEL_HEIGHT + 200){ hitPlayer(); }
+  }
+
+  function hitPlayer(){
+    lives -= 1; updateHUD();
+    if(lives <= 0){ alert('Has perdido todas las vidas. Reiniciando nivel.'); reset(); }
+    else { player.x = 64; player.y = LEVEL_HEIGHT - TILE*3; player.vx = 0; player.vy = 0; }
+  }
+
+  function resolveTileCollisions(ent, axis){
+    if(axis === 'x'){
+      if(ent.vx > 0){
+        const px = ent.x + ent.w;
+        for(let yy = ent.y+2; yy < ent.y+ent.h-2; yy+= 8){
+          if(isSolidAt(px, yy)){
+            ent.x = Math.floor(px / TILE) * TILE - ent.w - 0.01; ent.vx = 0; break;
+          }
+        }
+      } else if(ent.vx < 0){
+        const px = ent.x;
+        for(let yy = ent.y+2; yy < ent.y+ent.h-2; yy+= 8){
+          if(isSolidAt(px, yy)){
+            ent.x = (Math.floor(px / TILE) + 1) * TILE + 0.01; ent.vx = 0; break;
+          }
+        }
+      }
+    } else {
+      if(ent.vy > 0){
+        const py = ent.y + ent.h;
+        for(let xx = ent.x+2; xx < ent.x+ent.w-2; xx+= 8){
+          if(isSolidAt(xx, py)){
+            ent.y = Math.floor(py / TILE) * TILE - ent.h - 0.01; ent.vy = 0; ent.onGround = true; break;
+          } else ent.onGround = false;
+        }
+      } else if(ent.vy < 0){
+        const py = ent.y;
+        for(let xx = ent.x+2; xx < ent.x+ent.w-2; xx+= 8){
+          if(isSolidAt(xx, py)){
+            ent.y = (Math.floor(py / TILE) + 1) * TILE + 0.01; ent.vy = 0; break;
+          }
+        }
+      }
+    }
+  }
+
+  function render(){
+    ctx.clearRect(0,0,W,H);
+    const camX = Math.max(0, Math.min(player.x - W/2 + player.w/2, LEVEL_WIDTH - W));
+    const camY = Math.max(0, Math.min(player.y - H/2 + player.h/2, LEVEL_HEIGHT - H));
+
+    ctx.save();
+    ctx.translate(-camX, -camY);
+    ctx.fillStyle = '#cbe9ff';
+    ctx.fillRect(camX, camY, W, H);
+
+    for(let r=0;r<level1.length;r++){
+      for(let c=0;c<level1[r].length;c++){
+        const ch = level1[r][c];
+        const x = c*TILE, y = r*TILE;
+        if(ch === '#'){
+          ctx.fillStyle = '#6b3a18';
+          ctx.fillRect(x, y, TILE, TILE);
+        }
+      }
+    }
+
+    for(const c of coins){
+      if(c.collected) continue;
+      ctx.beginPath(); ctx.ellipse(c.x + c.w/2, c.y + c.h/2, c.w/2, c.h/2, 0,0,Math.PI*2); ctx.fillStyle='#ffd24d'; ctx.fill();
+    }
+
+    for(const e of enemies){
+      if(!e.alive) continue;
+      ctx.fillStyle='#c94b4b'; ctx.fillRect(e.x, e.y, e.w, e.h);
+    }
+
+    if(goal){ ctx.fillStyle='#88c16b'; ctx.fillRect(goal.x, goal.y, goal.w, goal.h); }
+
+    // Dibujar jugador: si la imagen está disponible, usarla; si no, dibujar un fallback simple.
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    if(bearImg.complete && bearImg.naturalWidth > 0){
+      ctx.drawImage(bearImg, 0, 0, player.w, player.h);
+    } else {
+      // fallback: dibujar un oso simple con canvas
+      const px = 0, py = 0, pw = player.w, ph = player.h;
+      // cuerpo
+      ctx.fillStyle = '#8b6b5b'; ctx.fillRect(px+6, py+8, pw-12, ph-12);
+      // cabeza
+      ctx.beginPath(); ctx.arc(px + pw/2, py + 6, 10, 0, Math.PI*2); ctx.fill();
+      // ojos
+      ctx.fillStyle = '#fff'; ctx.fillRect(px + pw/2 - 6, py + 2, 4,4); ctx.fillRect(px + pw/2 + 2, py + 2, 4,4);
+      // ropa (mameluco)
+      ctx.fillStyle = '#e14b4b'; ctx.fillRect(px+8, py+18, pw-16, ph-22);
+    }
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // Si la imagen nunca va a estar disponible, arrancar bucle ahora (el setTimeout arriba lo hará).
+  updateHUD();
+  </script>
+  <audio autoplay controls loop>
+    <source src ="audio/musica de fondo.mp3" type="audio/mpeg">
+  </audio>
+</body>
+
+</html>
